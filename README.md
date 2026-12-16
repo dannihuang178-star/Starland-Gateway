@@ -1,10 +1,25 @@
 # Starland Gateway
 
-A memory-aware LLM gateway behind a personal, long-running conversational AI that has been in daily use since February 2026. It sits between the clients (an iOS app and Telegram) and many model providers, decides what the model should know on each turn, and keeps months of conversation history usable.
+> **What:** a production LLM gateway with long-term memory and retrieval, serving an iOS app and Telegram across 7 model providers, in daily use since February 2026.<br>
+> **My role:** product owner and architect. I set the requirements, designed the evaluation and labelled the data, and decided what shipped. The code was written with AI coding agents under my review.<br>
+> **Results:** retrieval precision **56% → 77%** on a labelled replay exam · unnecessary recall cut from **~80% to ~40%** of turns · prompt-cache hits **52% → 99%**.
+
+The gateway runs behind a personal, long-running conversational AI. It sits between the clients (an iOS app and Telegram) and many model providers, decides what the model should know on each turn, and keeps months of conversation history usable.
 
 This repository is a public showcase. The production code is private because it holds personal prompts, memory and messages. What is here: the architecture, the problems the gateway had to solve, how each fix was measured, and redacted interfaces.
 
 **Scale (December 2026):** ~45k lines of Python in the core service, 120+ tool modules, 114 database migrations, ~4,300 automated tests, ~500 merged pull requests and 1,500+ commits since the first public version in April.
+
+---
+
+## My role
+
+This was built in an AI-native way: I directed, AI coding agents implemented.
+
+- **Requirements and architecture.** I found the problems in daily use, decided what the system should do, and set the design: the layers, the recall pipeline, and what runs in shadow before going live.
+- **Evaluation.** I designed what to measure and labelled the data myself: ~300 recall labels from real conversations, which every retrieval change is replayed against.
+- **Decisions.** I decided what shipped, what stayed in shadow and what was rejected, using those numbers. The rejected ideas are listed below.
+- **Implementation.** The code was written by AI coding agents (Claude Code, Codex) through pull requests that I reviewed, merged and deployed. Two agents often reviewed each other's changes before I merged.
 
 ---
 
@@ -16,8 +31,8 @@ This repository is a public showcase. The production code is private because it 
 | **Model routing** | One `provider:model` interface over OpenAI, Anthropic (via relay and CLI), Codex app-server, Gemini on Vertex, DeepSeek, GLM and OpenRouter; per-room model choice, fallbacks, per-model context budgets |
 | **Long-term memory** | Curated core memories, daily / weekly / monthly summaries that keep links to their source messages, a long-term profile rewritten weekly |
 | **Recall** | Hybrid retrieval over ~28k past messages: keywords, vectors (message- and passage-level), a reranker, an evidence gate, an LLM picker in shadow, and a trace the user can grade from the app |
-| **Agency** | Scheduled "wakings" where the model reflects, writes a journal, keeps a notebook and timers, and decides on its own whether to write |
-| **Tools** | Web lookup that returns cited briefs (≤8/day), reading books together (EPUB/PDF with OCR), calendar, music player, drawing, an MCP bridge to outside tools; light actions as inline marks instead of extra tool rounds |
+| **Background agent** | Scheduled runs where the model reviews recent context with its own tools (notes, timers) and decides whether a follow-up is worth sending |
+| **Tools** | Web lookup that returns cited briefs (≤8/day), document reading (EPUB/PDF with OCR), calendar, music player, an MCP bridge to outside tools; light actions as inline marks instead of extra tool rounds |
 | **Voice** | Text-to-speech behind one interface for several providers, voice notes, real-time calls |
 | **Operations** | Usage and cost accounting per surface, a Supabase egress meter, prompt-cache diagnostics, deploy checks |
 
@@ -29,15 +44,15 @@ The common thread: **measure first, change one thing, check it against real labe
 
 ### 1. "Every message brought back three memories, mostly unrelated"
 
-**Problem.** The ranker normalised scores among candidates only, so there was no absolute bar: every turn got exactly three memories, and diversity slots filled themselves even when nothing fit. In the worst case a sensitive memory surfaced in the middle of an argument and changed how the model read the moment. The user's rule: *a wrong memory is worse than none.*
+**Problem.** The ranker normalised scores among candidates only, so there was no absolute bar: every turn got exactly three memories, and diversity slots filled themselves even when nothing fit. In the worst case, a memory that didn't suit the moment surfaced in a sensitive conversation and changed how the model read it. The user's rule: *a wrong memory is worse than none.*
 
-**Fix.** An evidence gate in front of ranking. A memory must earn its place with its own evidence (absolute similarity floor, rare shared words, a trigger phrase the memory was written with, or a date question) before it can be ranked. Sensitive memories are kept out of turns that read as conflict. Scene detection was changed to look at who said what, since the model's own previous reply was tagging neutral user messages.
+**Fix.** An evidence gate in front of ranking. A memory must earn its place with its own evidence (absolute similarity floor, rare shared words, a trigger phrase the memory was written with, or a date question) before it can be ranked. Sensitive memories are kept out of tense conversations. Context tagging now looks at who said what, since the model's own previous reply was causing neutral user messages to be mis-tagged.
 
 **Result.**
 - Recall became optional instead of constant: turns that received a past line dropped from **~80% to ~40%**, and the ones dropped were the noise.
-- Turns misread as a sensitive scene dropped from **58% to 28%** over 30 days of real messages; turns tagged with two contradictory moods at once from **168 to 8**.
+- Turns wrongly tagged as sensitive dropped from **58% to 28%** over 30 days of real messages; turns tagged with two contradictory moods at once from **168 to 8**.
 
-### 2. "It forgets things we clearly talked about"
+### 2. "It forgets things that were clearly discussed"
 
 **Problem.** Old messages were searchable by keyword only, and the search used only the first six terms of a sentence (often just the greeting). Paraphrases and long replies were invisible.
 
@@ -65,11 +80,11 @@ A stricter variant (force a verdict on every line) reached **92%** precision but
 
 Showing what didn't work is part of the method.
 
-- **"Situation cues"** (tagging each conversation stretch with what was going on, then matching situations): piloted for under $0.30. In one long conversation between the same two parties, most moments look alike, so situations collided. Noise median similarity was 0.52, and only **1 of 10** target lines rose above the noise. Not built.
+- **"Situation cues"** (tagging each conversation stretch with what was going on, then matching situations): piloted for under $0.30. In a single long-running conversation, most moments look alike, so situations collided. Noise median similarity was 0.52, and only **1 of 10** target lines rose above the noise. Not built.
 - **Rerank-only ordering**, proposed from 10 "should have come" labels: on all labels it won back 3 lines and lost **7–11 right ones**. Kept the existing order. Lesson: a fix found on a few failures must be checked on every label.
 - **One rare word brings back the latest lines**: fired on **132 of 150** messages live. Reverted the next day.
 
-### 5. "It confused an old call with what we just said"
+### 5. "It confused an old conversation with the current one"
 
 **Problem.** Every phone call opens its own conversation thread. The "recent conversations" scope was the newest 200 by *creation* date, so after enough calls the main thread (opened months ago, active every day) fell out. For two days the model treated an old call as the latest conversation. A query-builder quirk also sorted empty threads first.
 
@@ -125,7 +140,7 @@ flowchart TD
     E["<b>Providers</b><br/>OpenAI · Claude · Codex · Gemini · DeepSeek · GLM · OpenRouter"]
     T["Tool loop<br/>look-up · memory · history · reading · MCP"]
     F["<b>5 · Response</b><br/>SSE stream · repeat guards · inline actions · recall trace saved"]
-    G["<b>6 · After the turn (async)</b><br/>store + usage · embeddings · summaries · scheduled wakings"]
+    G["<b>6 · After the turn (async)</b><br/>store + usage · embeddings · summaries · scheduled background runs"]
 
     A --> B --> C --> D --> E
     E <--> T
@@ -141,7 +156,7 @@ The layers, in order:
    **Recall** (inside it): find wide, then gate, rerank and pick narrow. Every step is recorded in a trace the user can open under any reply.
 4. **Router.** Resolves `provider:model`, applies that model's budget and prompt layout, runs the tool loop.
 5. **Response.** Streamed back; guards remove repeated text, inline actions run, the recall trace is stored.
-6. **After the turn.** Runs off the hot path: storage, embeddings, summaries, and the model's own scheduled time.
+6. **After the turn.** Runs off the hot path: storage, embeddings, summaries, and the scheduled background agent.
 
 ### How it evolved (April → December)
 
@@ -151,7 +166,7 @@ The layers, in order:
 | **Judging quality** | Debug endpoints, read by hand | The user labels recall in the app; every change is replayed as an exam |
 | **Clients** | Telegram, Kelivo, web UI | Its own iOS app (calls, push) + Telegram |
 | **Models** | 4 providers | 7 providers, prompt layout tuned per model so caches hit |
-| **Background work** | Async memory writing and summaries | Plus scheduled wakings: journal, notebook, self-review |
+| **Background work** | Async memory writing and summaries | Plus a scheduled background agent with its own tools |
 | **Cost** | Cost profiles per model | Cache hits and database egress metered |
 
 <details>
@@ -181,11 +196,11 @@ Retrieval quality can't be judged by unit tests alone, so the gateway grades its
 
 ### The automated suite
 
-- **~4,300 tests.** Test names read as sentences about behaviour, e.g. `test_her_pictures_are_recalled`.
+- **~4,300 tests.** Test names describe the behaviour they protect.
 - **The network is refused at the socket level** for every test. This came after an unmocked test once called a paid TTS API on every run.
 - **Prompt snapshot test.** Any change to the assembled turn context fails until it is re-recorded and the diff read, so prompt drift is never silent.
 - **Logs carry numbers only.** Tests assert that recall logs hold no message text.
-- **Structure tests.** For example, every tool must be either folded, waking-only or on an allowlist with a reason, so the per-turn tool budget can't creep up.
+- **Structure tests.** For example, every tool must be either folded, background-only or on an allowlist with a reason, so the per-turn tool budget can't creep up.
 
 ---
 

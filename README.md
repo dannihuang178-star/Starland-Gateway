@@ -143,6 +143,24 @@ The layers, in order:
 5. **Response.** Streamed back; guards remove repeated text, inline actions run, the recall trace is stored.
 6. **After the turn.** Runs off the hot path: storage, embeddings, summaries, and the model's own scheduled time.
 
+### How it evolved (April → December)
+
+| | April 2026 | December 2026 |
+|---|---|---|
+| **Recall** | One vector search | Find → evidence gate → rerank → pick, every step traceable |
+| **Judging quality** | Debug endpoints, read by hand | The user labels recall in the app; every change is replayed as an exam |
+| **Clients** | Telegram, Kelivo, web UI | Its own iOS app (calls, push) + Telegram |
+| **Models** | 4 providers | 7 providers, prompt layout tuned per model so caches hit |
+| **Background work** | Async memory writing and summaries | Plus scheduled wakings: journal, notebook, self-review |
+| **Cost** | Cost profiles per model | Cache hits and database egress metered |
+
+<details>
+<summary>The April architecture diagram</summary>
+
+![Starland Gateway architecture, April 2026](diagrams/gateway_architecture.png)
+
+</details>
+
 ---
 
 ## Testing

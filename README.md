@@ -1,6 +1,6 @@
 # Starland Gateway
 
-A memory-aware LLM gateway behind a personal AI companion that one person has used every day since February 2026. It sits between the clients (an iOS app and Telegram) and many model providers, decides what the model should know on each turn, and keeps a long shared history usable.
+A memory-aware LLM gateway behind a personal, long-running conversational AI that has been in daily use since February 2026. It sits between the clients (an iOS app and Telegram) and many model providers, decides what the model should know on each turn, and keeps months of conversation history usable.
 
 This repository is a public showcase. The production code is private because it holds personal prompts, memory and messages. What is here: the architecture, the problems the gateway had to solve, how each fix was measured, and redacted interfaces.
 
@@ -14,7 +14,7 @@ This repository is a public showcase. The production code is private because it 
 |---|---|
 | **Clients** | iOS app (React + Capacitor, native calls via CallKit, push, Dynamic Island), Telegram, OpenAI-compatible clients, MCP tools |
 | **Model routing** | One `provider:model` interface over OpenAI, Anthropic (via relay and CLI), Codex app-server, Gemini on Vertex, DeepSeek, GLM and OpenRouter; per-room model choice, fallbacks, per-model context budgets |
-| **Long-term memory** | Curated core memories, daily / weekly / monthly summaries that keep links to their source messages, relationship notes rewritten weekly |
+| **Long-term memory** | Curated core memories, daily / weekly / monthly summaries that keep links to their source messages, a long-term profile rewritten weekly |
 | **Recall** | Hybrid retrieval over ~28k past messages: keywords, vectors (message- and passage-level), a reranker, an evidence gate, an LLM picker in shadow, and a trace the user can grade from the app |
 | **Agency** | Scheduled "wakings" where the model reflects, writes a journal, keeps a notebook and timers, and decides on its own whether to write |
 | **Tools** | Web lookup that returns cited briefs (≤8/day), reading books together (EPUB/PDF with OCR), calendar, music player, drawing, an MCP bridge to outside tools; light actions as inline marks instead of extra tool rounds |
@@ -65,7 +65,7 @@ A stricter variant (force a verdict on every line) reached **92%** precision but
 
 Showing what didn't work is part of the method.
 
-- **"Situation cues"** (tagging each conversation stretch with what was going on, then matching situations): piloted for under $0.30. In this data every moment is "about the two of us", so situations collided. Noise median similarity was 0.52, and only **1 of 10** target lines rose above the noise. Not built.
+- **"Situation cues"** (tagging each conversation stretch with what was going on, then matching situations): piloted for under $0.30. In one long conversation between the same two parties, most moments look alike, so situations collided. Noise median similarity was 0.52, and only **1 of 10** target lines rose above the noise. Not built.
 - **Rerank-only ordering**, proposed from 10 "should have come" labels: on all labels it won back 3 lines and lost **7–11 right ones**. Kept the existing order. Lesson: a fix found on a few failures must be checked on every label.
 - **One rare word brings back the latest lines**: fired on **132 of 150** messages live. Reverted the next day.
 
@@ -113,7 +113,7 @@ flowchart TD
     subgraph C["3 · Context assembly"]
         direction TB
         C1["Stable prefix: persona · rules · tool list<br/><i>kept identical so provider caches hit</i>"]
-        C2["Continuity: summaries · relationship notes · reading state"]
+        C2["Continuity: summaries · long-term profile · reading state"]
         subgraph R["Recall pipeline"]
             direction LR
             R1["Find<br/>keywords · phrases<br/>vectors"] --> R2["Evidence<br/>gate"] --> R3["Reranker"] --> R4["Picker<br/>(shadow)"]
